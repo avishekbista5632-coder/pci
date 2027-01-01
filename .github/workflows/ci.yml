@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    name: API (.NET 8)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/api
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Restore dependencies
+        run: dotnet restore PCI.sln
+
+      - name: Build
+        run: dotnet build PCI.sln --configuration Release --no-restore
+
+      - name: Run unit tests
+        run: dotnet test tests/PCI.UnitTests/PCI.UnitTests.csproj --configuration Release --no-build --verbosity normal
+
+      - name: Verify EF Core migration script generation
+        run: |
+          dotnet tool restore
+          dotnet tool run dotnet-ef migrations script --idempotent \
+            --project src/PCI.Infrastructure \
+            --startup-project src/PCI.Api \
+            --no-build \
+            --configuration Release \
+            --output /tmp/pci-migrations.sql
+
+  document-intelligence:
+    name: Document Intelligence (Python 3.12)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/document-intelligence
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Tesseract OCR
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+
+      - name: Install dependencies
+        run: pip install --upgrade pip && pip install ".[dev]"
+
+      - name: Run pytest
+        run: pytest -v
+
+  web:
+    name: Web (Next.js 15)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps || npm install --legacy-peer-deps
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm run test
+
+      - name: Production build
+        env:
+          NEXT_PUBLIC_API_BASE_URL: http://localhost:5050
+        run: npm run build
+
+  docker-validate:
+    name: Validate Docker Compose
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate docker-compose.yml
+        run: docker compose -f docker-compose.yml config --quiet
+
+      - name: Validate docker-compose.prod.yml
+        env:
+          GHCR_OWNER: example-owner
+          POSTGRES_PASSWORD: placeholder-password
+          Jwt__SecretKey: placeholder-jwt-secret-key-min-32-characters
+          InternalAuth__SharedSecret: placeholder-internal-hmac-secret
+          INTERNAL_HMAC_SECRET: placeholder-internal-hmac-secret
+          Cors__AllowedOrigins__0: https://app.example.com
+          NEXT_PUBLIC_API_BASE_URL: https://api.example.com
+        run: docker compose -f docker-compose.prod.yml config --quiet

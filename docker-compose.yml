@@ -1,0 +1,106 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: pci-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-pci_db}
+      POSTGRES_USER: ${POSTGRES_USER:-pci_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_dev_password}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pci_pg_data:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pci_user} -d ${POSTGRES_DB:-pci_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  document-intelligence:
+    build:
+      context: ./services/document-intelligence
+      dockerfile: ../../infra/docker/doc-intel.Dockerfile
+    container_name: pci-doc-intel
+    restart: unless-stopped
+    environment:
+      INTERNAL_HMAC_SECRET: ${INTERNAL_HMAC_SECRET:-change_me_internal_secret}
+      OCR_DPI: ${OCR_DPI:-300}
+      MAX_PDF_PAGES: ${MAX_PDF_PAGES:-500}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      LLM_FALLBACK_MODELS: ${LLM_FALLBACK_MODELS:-}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-90}
+      LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-2}
+      STORAGE_LOCAL_ROOT: /app/storage
+    ports:
+      - "8000:8000"
+    volumes:
+      - pci_blob_storage:/app/storage
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: ./services/api
+      dockerfile: ../../infra/docker/api.Dockerfile
+    container_name: pci-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      document-intelligence:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+      ASPNETCORE_URLS: http://+:5050
+      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=${POSTGRES_DB:-pci_db};Username=${POSTGRES_USER:-pci_user};Password=${POSTGRES_PASSWORD:-change_me_dev_password}
+      Jwt__SecretKey: ${Jwt__SecretKey:-change_me_dev_only_min_32_chars_jwt_signing_key}
+      InternalAuth__SharedSecret: ${InternalAuth__SharedSecret:-change_me_internal_secret}
+      Cors__AllowedOrigins__0: ${Cors__AllowedOrigins__0:-http://localhost:3000}
+      DocumentIntelligence__BaseUrl: http://document-intelligence:8000
+      Storage__Provider: ${Storage__Provider:-Local}
+      Storage__LocalRootPath: /app/storage
+      MalwareScanning__Provider: ${MalwareScanning__Provider:-Baseline}
+      MalwareScanning__ClamAvHost: ${MalwareScanning__ClamAvHost:-clamav}
+      MalwareScanning__ClamAvPort: ${MalwareScanning__ClamAvPort:-3310}
+      Smtp__Enabled: ${Smtp__Enabled:-false}
+      Smtp__Host: ${Smtp__Host:-localhost}
+      Smtp__Port: ${Smtp__Port:-587}
+      Smtp__EnableSsl: ${Smtp__EnableSsl:-true}
+      Smtp__FromAddress: ${Smtp__FromAddress:-noreply@pci.local}
+    ports:
+      - "5050:5050"
+    volumes:
+      - pci_blob_storage:/app/storage
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:5050/api/v1/health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: ../../infra/docker/web.Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:5050}
+    container_name: pci-web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:5050}
+    ports:
+      - "3000:3000"
+
+volumes:
+  pci_pg_data:
+  pci_blob_storage:

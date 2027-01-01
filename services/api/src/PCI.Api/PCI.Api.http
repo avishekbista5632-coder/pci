@@ -1,0 +1,6 @@
+@PCI.Api_HostAddress = http://localhost:5093
+
+GET {{PCI.Api_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

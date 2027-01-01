@@ -1,0 +1,6 @@
+pyproject.toml
+pci_document_intelligence.egg-info/PKG-INFO
+pci_document_intelligence.egg-info/SOURCES.txt
+pci_document_intelligence.egg-info/dependency_links.txt
+pci_document_intelligence.egg-info/requires.txt
+pci_document_intelligence.egg-info/top_level.txt

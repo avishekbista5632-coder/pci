@@ -154,19 +154,76 @@ jobs:
           target: ${{ secrets.VPS_APP_DIR || '/opt/pci' }}
           overwrite: true
 
-      - name: Pull images and deploy on VPS
+      - name: Generate .env on VPS, pull images, and deploy
         uses: appleboy/ssh-action@v1.2.0
         env:
           GHCR_OWNER: ${{ needs.build-and-push.outputs.owner }}
           IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_ACTOR: ${{ github.actor }}
+          # Public URLs & host bindings (GitHub Variables)
+          NEXT_PUBLIC_API_BASE_URL: ${{ vars.NEXT_PUBLIC_API_BASE_URL }}
+          CORS_ALLOWED_ORIGIN: ${{ vars.CORS_ALLOWED_ORIGIN }}
+          API_BIND_ADDR: ${{ vars.API_BIND_ADDR || '127.0.0.1' }}
+          API_PORT: ${{ vars.API_PORT || '5050' }}
+          WEB_BIND_ADDR: ${{ vars.WEB_BIND_ADDR || '127.0.0.1' }}
+          WEB_PORT: ${{ vars.WEB_PORT || '3000' }}
+          # Database
+          POSTGRES_DB: ${{ vars.POSTGRES_DB || 'pci_db' }}
+          POSTGRES_USER: ${{ vars.POSTGRES_USER || 'pci_user' }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          # Auth & Security
+          JWT_ISSUER: ${{ vars.JWT_ISSUER || 'pci-api' }}
+          JWT_AUDIENCE: ${{ vars.JWT_AUDIENCE || 'pci-web' }}
+          JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
+          JWT_ACCESS_TOKEN_MINUTES: ${{ vars.JWT_ACCESS_TOKEN_MINUTES || '15' }}
+          JWT_REFRESH_TOKEN_DAYS: ${{ vars.JWT_REFRESH_TOKEN_DAYS || '7' }}
+          INTERNAL_HMAC_SECRET: ${{ secrets.INTERNAL_HMAC_SECRET }}
+          # Storage
+          STORAGE_PROVIDER: ${{ vars.STORAGE_PROVIDER || 'Local' }}
+          STORAGE_MAX_UPLOAD_SIZE_BYTES: ${{ vars.STORAGE_MAX_UPLOAD_SIZE_BYTES || '52428800' }}
+          STORAGE_BUCKET_NAME: ${{ vars.STORAGE_BUCKET_NAME || '' }}
+          STORAGE_SERVICE_URL: ${{ vars.STORAGE_SERVICE_URL || '' }}
+          STORAGE_REGION: ${{ vars.STORAGE_REGION || 'auto' }}
+          STORAGE_ACCESS_KEY: ${{ secrets.STORAGE_ACCESS_KEY }}
+          STORAGE_SECRET_KEY: ${{ secrets.STORAGE_SECRET_KEY }}
+          # Malware Scanning
+          MALWARE_SCANNING_PROVIDER: ${{ vars.MALWARE_SCANNING_PROVIDER || 'Baseline' }}
+          MALWARE_SCANNING_CLAMAV_HOST: ${{ vars.MALWARE_SCANNING_CLAMAV_HOST || 'clamav' }}
+          MALWARE_SCANNING_CLAMAV_PORT: ${{ vars.MALWARE_SCANNING_CLAMAV_PORT || '3310' }}
+          MALWARE_SCANNING_FAIL_CLOSED: ${{ vars.MALWARE_SCANNING_FAIL_CLOSED || 'true' }}
+          # SMTP Email
+          SMTP_ENABLED: ${{ vars.SMTP_ENABLED || 'false' }}
+          SMTP_HOST: ${{ vars.SMTP_HOST || 'localhost' }}
+          SMTP_PORT: ${{ vars.SMTP_PORT || '587' }}
+          SMTP_ENABLE_SSL: ${{ vars.SMTP_ENABLE_SSL || 'true' }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          SMTP_FROM_ADDRESS: ${{ vars.SMTP_FROM_ADDRESS || 'noreply@pci.local' }}
+          SMTP_FROM_NAME: ${{ vars.SMTP_FROM_NAME || 'Project Compliance Intelligence' }}
+          # Document Intelligence & LLM
+          OCR_DPI: ${{ vars.OCR_DPI || '300' }}
+          MAX_PDF_PAGES: ${{ vars.MAX_PDF_PAGES || '500' }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai/' }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ vars.LLM_MODEL || 'gemini-3.1-flash-lite' }}
+          LLM_FALLBACK_MODELS: ${{ vars.LLM_FALLBACK_MODELS || 'gemini-3.5-flash-lite' }}
+          LLM_TIMEOUT_SECONDS: ${{ vars.LLM_TIMEOUT_SECONDS || '90' }}
+          LLM_MAX_RETRIES: ${{ vars.LLM_MAX_RETRIES || '2' }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           port: ${{ secrets.VPS_PORT || 22 }}
-          envs: GHCR_OWNER,IMAGE_TAG,GHCR_TOKEN,GHCR_ACTOR
+          envs: >-
+            GHCR_OWNER,IMAGE_TAG,GHCR_TOKEN,GHCR_ACTOR,
+            NEXT_PUBLIC_API_BASE_URL,CORS_ALLOWED_ORIGIN,API_BIND_ADDR,API_PORT,WEB_BIND_ADDR,WEB_PORT,
+            POSTGRES_DB,POSTGRES_USER,POSTGRES_PASSWORD,
+            JWT_ISSUER,JWT_AUDIENCE,JWT_SECRET_KEY,JWT_ACCESS_TOKEN_MINUTES,JWT_REFRESH_TOKEN_DAYS,INTERNAL_HMAC_SECRET,
+            STORAGE_PROVIDER,STORAGE_MAX_UPLOAD_SIZE_BYTES,STORAGE_BUCKET_NAME,STORAGE_SERVICE_URL,STORAGE_REGION,STORAGE_ACCESS_KEY,STORAGE_SECRET_KEY,
+            MALWARE_SCANNING_PROVIDER,MALWARE_SCANNING_CLAMAV_HOST,MALWARE_SCANNING_CLAMAV_PORT,MALWARE_SCANNING_FAIL_CLOSED,
+            SMTP_ENABLED,SMTP_HOST,SMTP_PORT,SMTP_ENABLE_SSL,SMTP_USERNAME,SMTP_PASSWORD,SMTP_FROM_ADDRESS,SMTP_FROM_NAME,
+            OCR_DPI,MAX_PDF_PAGES,LLM_BASE_URL,LLM_API_KEY,LLM_MODEL,LLM_FALLBACK_MODELS,LLM_TIMEOUT_SECONDS,LLM_MAX_RETRIES
           script: |
             set -euo pipefail
             APP_DIR="${{ secrets.VPS_APP_DIR || '/opt/pci' }}"
@@ -175,6 +232,66 @@ jobs:
               cp infra/vps/deploy.sh deploy.sh
             fi
             chmod +x deploy.sh
+
+            # Require core production secrets if .env is being generated from GitHub Actions
+            for req in POSTGRES_PASSWORD JWT_SECRET_KEY INTERNAL_HMAC_SECRET NEXT_PUBLIC_API_BASE_URL CORS_ALLOWED_ORIGIN; do
+              if [ -z "${!req:-}" ]; then
+                echo "ERROR: Missing required GitHub Secret/Variable: $req"
+                exit 1
+              fi
+            done
+
+            umask 077
+            cat > .env.tmp <<EOF
+            GHCR_OWNER=${GHCR_OWNER}
+            IMAGE_TAG=${IMAGE_TAG}
+            NEXT_PUBLIC_API_BASE_URL=${NEXT_PUBLIC_API_BASE_URL}
+            Cors__AllowedOrigins__0=${CORS_ALLOWED_ORIGIN}
+            API_BIND_ADDR=${API_BIND_ADDR}
+            API_PORT=${API_PORT}
+            WEB_BIND_ADDR=${WEB_BIND_ADDR}
+            WEB_PORT=${WEB_PORT}
+            POSTGRES_DB=${POSTGRES_DB}
+            POSTGRES_USER=${POSTGRES_USER}
+            POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+            ASPNETCORE_ENVIRONMENT=Production
+            Jwt__Issuer=${JWT_ISSUER}
+            Jwt__Audience=${JWT_AUDIENCE}
+            Jwt__SecretKey=${JWT_SECRET_KEY}
+            Jwt__AccessTokenMinutes=${JWT_ACCESS_TOKEN_MINUTES}
+            Jwt__RefreshTokenDays=${JWT_REFRESH_TOKEN_DAYS}
+            InternalAuth__SharedSecret=${INTERNAL_HMAC_SECRET}
+            INTERNAL_HMAC_SECRET=${INTERNAL_HMAC_SECRET}
+            Storage__Provider=${STORAGE_PROVIDER}
+            Storage__MaxUploadSizeBytes=${STORAGE_MAX_UPLOAD_SIZE_BYTES}
+            Storage__BucketName=${STORAGE_BUCKET_NAME}
+            Storage__ServiceUrl=${STORAGE_SERVICE_URL}
+            Storage__Region=${STORAGE_REGION}
+            Storage__AccessKey=${STORAGE_ACCESS_KEY}
+            Storage__SecretKey=${STORAGE_SECRET_KEY}
+            MalwareScanning__Provider=${MALWARE_SCANNING_PROVIDER}
+            MalwareScanning__ClamAvHost=${MALWARE_SCANNING_CLAMAV_HOST}
+            MalwareScanning__ClamAvPort=${MALWARE_SCANNING_CLAMAV_PORT}
+            MalwareScanning__FailClosed=${MALWARE_SCANNING_FAIL_CLOSED}
+            Smtp__Enabled=${SMTP_ENABLED}
+            Smtp__Host=${SMTP_HOST}
+            Smtp__Port=${SMTP_PORT}
+            Smtp__EnableSsl=${SMTP_ENABLE_SSL}
+            Smtp__Username=${SMTP_USERNAME}
+            Smtp__Password=${SMTP_PASSWORD}
+            Smtp__FromAddress=${SMTP_FROM_ADDRESS}
+            Smtp__FromName=${SMTP_FROM_NAME}
+            OCR_DPI=${OCR_DPI}
+            MAX_PDF_PAGES=${MAX_PDF_PAGES}
+            LLM_BASE_URL=${LLM_BASE_URL}
+            LLM_API_KEY=${LLM_API_KEY}
+            LLM_MODEL=${LLM_MODEL}
+            LLM_FALLBACK_MODELS=${LLM_FALLBACK_MODELS}
+            LLM_TIMEOUT_SECONDS=${LLM_TIMEOUT_SECONDS}
+            LLM_MAX_RETRIES=${LLM_MAX_RETRIES}
+            EOF
+            mv .env.tmp .env
+            chmod 600 .env
 
             echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
             trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
